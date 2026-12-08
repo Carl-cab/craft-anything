@@ -124,7 +124,7 @@ environment wins). `dev.env.example` has working local values.
 | `WLP_APP_PASSWORD` | `start` | Password for `wlp_app`. When set, `start` creates the role or changes its password |
 | `BIND_ADDR` | `serve` | Address to listen on. Default: `0.0.0.0:$PORT` if `PORT` is set, else `127.0.0.1:3000` |
 | `PUBLIC_BASE_URL` | `serve` | Start of the invitation links the app shows. Falls back to `RENDER_EXTERNAL_URL` |
-| `COOKIE_SECURE` | `serve` | `true` whenever the app is served over HTTPS |
+| `COOKIE_SECURE` | `serve` | `true` whenever the app is served over HTTPS. Also makes every response send `Strict-Transport-Security` (one year), so browsers use HTTPS only |
 | `WLP_DEMO_MODE` | `serve`, `start` | `true` for a public demo: lists the demo accounts on the sign-in page, warns on sign-up, and `start` reloads the demo data every day at 09:00 UTC |
 | `WLP_LOGIN_BUDGET_PER_MINUTE` | `serve`, `start` | Sign-in attempts the whole server accepts per minute, across all accounts (default 60). Beyond it, sign-ins get "try again" (HTTP 429) until the minute passes |
 | `WLP_TEST_OWNER_URL` | tests | Owner connection to the server's `postgres` database (tests create their own databases) |

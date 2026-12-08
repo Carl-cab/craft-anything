@@ -1,9 +1,13 @@
 //! What a hosted deployment relies on: the server refuses a connection row-level security would
-//! not apply to, and the demo's nightly reset erases what visitors added.
+//! not apply to, the demo's nightly reset erases what visitors added, and only an HTTPS
+//! deployment tells browsers to insist on HTTPS.
 
+use axum::body::Body;
+use axum::http::{Request, header};
+use tower::ServiceExt;
 use ward_leadership_planner::{db, seed};
 
-use crate::harness::app;
+use crate::harness::{app, app_with};
 
 #[tokio::test]
 async fn the_server_refuses_to_run_as_the_schema_owner() {
@@ -43,4 +47,13 @@ async fn the_demo_reset_erases_visitor_changes_and_reloads_the_demo() {
     let ward: uuid::Uuid = t.uuid("select id from wards where name = $1", seed::MAPLE).await;
     let page = t.login("clerk@maple.example").await.get(&format!("/w/{ward}/records")).await;
     assert!(page.text().contains("Ready to record"));
+}
+
+#[tokio::test]
+async fn only_an_https_deployment_asks_browsers_to_insist_on_https() {
+    for secure in [false, true] {
+        let t = app_with(|c| c.cookie_secure = secure).await;
+        let res = t.router.clone().oneshot(Request::get("/login").body(Body::empty()).expect("request")).await.expect("response");
+        assert_eq!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY), secure, "COOKIE_SECURE={secure}");
+    }
 }
