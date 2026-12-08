@@ -30,29 +30,25 @@ impl LoginLimiter {
         f(&mut map)
     }
 
-    /// How long until this account may try again, if it is locked out now.
-    pub async fn retry_after(&self, email: &str) -> Option<Duration> {
-        let now = Instant::now();
-        self.with(|map| {
-            let list = map.get_mut(&key(email))?;
-            list.retain(|t| now.duration_since(*t) < WINDOW);
-            if list.len() < MAX_FAILURES {
-                return None;
-            }
-            list.first().map(|oldest| WINDOW.saturating_sub(now.duration_since(*oldest)))
-        })
-        .await
-    }
-
-    pub async fn record_failure(&self, email: &str) {
+    /// Takes one of the account's attempts for a sign-in that is about to be checked, or says how
+    /// long to wait if none are left. The attempt counts as a failure until [`Self::record_success`]
+    /// clears the account, so sign-ins sent at the same time can't all slip under the limit.
+    pub async fn begin_attempt(&self, email: &str) -> Result<(), Duration> {
         let now = Instant::now();
         self.with(|map| {
             if map.len() > PRUNE_ABOVE {
                 map.retain(|_, list| list.iter().any(|t| now.duration_since(*t) < WINDOW));
             }
-            map.entry(key(email)).or_default().push(now);
+            let list = map.entry(key(email)).or_default();
+            list.retain(|t| now.duration_since(*t) < WINDOW);
+            if list.len() >= MAX_FAILURES {
+                let oldest = list.first().copied().unwrap_or(now);
+                return Err(WINDOW.saturating_sub(now.duration_since(oldest)));
+            }
+            list.push(now);
+            Ok(())
         })
-        .await;
+        .await
     }
 
     pub async fn record_success(&self, email: &str) {
@@ -68,10 +64,29 @@ mod tests {
     async fn locks_an_account_after_too_many_failures_without_affecting_others() {
         let l = LoginLimiter::default();
         for _ in 0..MAX_FAILURES {
-            assert!(l.retry_after("A@x.example").await.is_none());
-            l.record_failure("a@x.example ").await;
+            assert!(l.begin_attempt("a@x.example ").await.is_ok());
         }
-        assert!(l.retry_after("a@x.example").await.is_some_and(|d| d <= WINDOW));
-        assert!(l.retry_after("b@x.example").await.is_none());
+        assert!(l.begin_attempt("A@x.example").await.is_err_and(|d| d <= WINDOW));
+        assert!(l.begin_attempt("b@x.example").await.is_ok());
+        l.record_success("a@x.example").await;
+        assert!(l.begin_attempt("a@x.example").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn attempts_in_flight_at_once_are_limited_before_any_result_is_known() {
+        let l = std::sync::Arc::new(LoginLimiter::default());
+        let tasks: Vec<_> = (0..MAX_FAILURES * 3)
+            .map(|_| {
+                let l = l.clone();
+                tokio::spawn(async move { l.begin_attempt("a@x.example").await.is_ok() })
+            })
+            .collect();
+        let mut allowed = 0;
+        for t in tasks {
+            if t.await.is_ok_and(|ok| ok) {
+                allowed += 1;
+            }
+        }
+        assert!(allowed <= MAX_FAILURES, "{allowed} concurrent attempts got through");
     }
 }

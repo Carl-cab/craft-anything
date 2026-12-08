@@ -80,8 +80,8 @@ pub struct LoginForm {
 
 pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> AppResult<Response> {
     let next = safe_next(f.next.as_deref());
-    // Checked before any database or password work.
-    if let Some(wait) = state.logins.retry_after(&f.email).await {
+    // Takes an attempt before any database or password work.
+    if let Err(wait) = state.logins.begin_attempt(&f.email).await {
         let minutes = wait.as_secs().div_ceil(60).max(1);
         let msg = format!("Too many failed sign-ins for this account. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" });
         let body = login_markup(state.config.demo_mode, &next, &f.email, Some(&msg));
@@ -104,7 +104,6 @@ pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> A
         }
     };
     let Some(user_id) = user else {
-        state.logins.record_failure(&f.email).await;
         let body = login_markup(state.config.demo_mode, &next, &f.email, Some("That email and password do not match an account."));
         return Ok((StatusCode::UNAUTHORIZED, page(&Chrome::bare(), "Sign in", body)).into_response());
     };
