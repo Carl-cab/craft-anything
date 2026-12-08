@@ -84,9 +84,14 @@ impl LoginLimiter {
     /// how long to wait. Checking and taking are one step, so sign-ins sent at the same time can't
     /// all slip under a limit.
     pub async fn begin_attempt(&self, email: &str) -> Result<Attempt, Refused> {
-        let now = Instant::now();
         let mut guard = self.state.lock().await;
-        let s = &mut *guard;
+        // Read under the lock, so attempts enter the budget queue in time order and expire from
+        // its front.
+        let now = Instant::now();
+        self.take(&mut guard, email, now)
+    }
+
+    fn take(&self, s: &mut State, email: &str, now: Instant) -> Result<Attempt, Refused> {
         if s.accounts.len() > PRUNE_ABOVE {
             s.accounts.retain(|_, list| list.iter().any(|e| now.duration_since(e.at) < WINDOW));
         }
@@ -219,6 +224,39 @@ mod tests {
         }
         // The locked account's refusals didn't use up the server budget.
         assert!(l.begin_attempt("b@x.example").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_budget_frees_up_once_its_oldest_attempts_leave_the_window() {
+        let l = LoginLimiter::new(2);
+        let mut s = l.state.lock().await;
+        let start = Instant::now();
+        let later = |secs| start + Duration::from_secs(secs);
+        assert!(l.take(&mut s, "a@x.example", start).is_ok());
+        assert!(l.take(&mut s, "b@x.example", later(30)).is_ok());
+        assert!(matches!(l.take(&mut s, "c@x.example", later(59)), Err(Refused::Busy(_))));
+        // The first attempt has left the window, the second hasn't.
+        assert!(l.take(&mut s, "c@x.example", later(61)).is_ok());
+        assert!(matches!(l.take(&mut s, "d@x.example", later(62)), Err(Refused::Busy(_))));
+    }
+
+    #[tokio::test]
+    async fn concurrent_sign_ins_across_accounts_stay_within_the_budget() {
+        let budget = 10;
+        let l = std::sync::Arc::new(LoginLimiter::new(budget));
+        let tasks: Vec<_> = (0..budget * 3)
+            .map(|n| {
+                let l = l.clone();
+                tokio::spawn(async move { l.begin_attempt(&format!("user{n}@x.example")).await.is_ok() })
+            })
+            .collect();
+        let mut allowed = 0;
+        for t in tasks {
+            if t.await.is_ok_and(|ok| ok) {
+                allowed += 1;
+            }
+        }
+        assert!(allowed <= budget, "{allowed} concurrent sign-ins got through");
     }
 
     #[tokio::test]
