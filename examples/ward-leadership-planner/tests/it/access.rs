@@ -200,5 +200,8 @@ async fn sign_ins_across_many_accounts_hit_the_server_budget() {
     }
     // A real account with the right password is refused too until the minute passes: the budget
     // counts every attempt, whichever account it names.
-    assert_eq!(t.try_login("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
+    let refused = t.try_login_response("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = refused.headers().get(axum::http::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+    assert!((1..=60).contains(&retry), "Retry-After should name a wait within the minute, got {retry}");
 }

@@ -199,6 +199,10 @@ impl TestApp {
 
     /// One sign-in attempt; returns the response status.
     pub async fn try_login(&self, email: &str, password: &str) -> StatusCode {
+        self.try_login_response(email, password).await.status()
+    }
+
+    pub async fn try_login_response(&self, email: &str, password: &str) -> axum::response::Response {
         self.router
             .clone()
             .oneshot(
@@ -209,7 +213,6 @@ impl TestApp {
             )
             .await
             .expect("login")
-            .status()
     }
 
     pub async fn signup(&self, email: &str, name: &str) -> Session {

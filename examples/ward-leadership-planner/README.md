@@ -193,7 +193,9 @@ Things to know:
 - Sign-ins are limited per account (10 failures in 15 minutes) and for the whole server
   (`WLP_LOGIN_BUDGET_PER_MINUTE`, default 60), so guessing across many accounts is slowed too.
   Under heavy guessing, real visitors may briefly be asked to try again. Limits by client address
-  are not used, because Render's proxy stands in front of the app.
+  are not used, because Render's proxy stands in front of the app. Both limits are kept in
+  memory by each server process, so they reset on restart, and with several instances each has
+  its own budget.
 - The demo password is public, so anyone can change the demo wards until the next reset. Don't
   store real member information in a demo deployment.
 - For real use, set `WLP_DEMO_MODE` to `false` before the first deploy (so no demo wards are
