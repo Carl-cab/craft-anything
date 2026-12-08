@@ -655,6 +655,9 @@ pub async fn save(
             focus = Some(id);
         }
     } else if let Some(id) = target("remove:") {
+        if items.iter().any(|i| i.id == id && i.presented.is_some()) {
+            return Err(AppError::BadRequest("This business was already presented in the meeting, so it stays on the program.".into()));
+        }
         if order.contains(&id) {
             tx.execute("delete from program_items where id = $1 and ward_id = $2", &[&id, &ward.id]).await?;
             order.retain(|x| *x != id);
@@ -877,6 +880,9 @@ pub async fn confirm_presented(
     if f.confirm.as_deref() != Some("yes") {
         return Err(AppError::BadRequest("Tick “I presented this in the meeting” to confirm. Nothing was changed.".into()));
     }
+    // Lock the meeting before its item, in the same order as saving the program does, so the
+    // two cannot deadlock.
+    tx.query_opt("select 1 from meetings where id = $1 and ward_id = $2 for update", &[&meeting_id, &ward.id]).await?.ok_or(AppError::NotFound)?;
     let row = tx
         .query_opt(
             "select business_item_id, presented_at is not null from program_items
@@ -919,6 +925,12 @@ pub async fn confirm_presented(
     }
     move_to_next(&tx, ward.id, business_id, &steps, step).await?;
     tx.execute("update program_items set presented_at = now(), presented_by = $1 where id = $2 and ward_id = $3", &[&user.id, &item_id, &ward.id]).await?;
+    // The program changed: an editor opened before this must reload rather than overwrite it.
+    tx.execute(
+        "update meetings set version = version + 1, updated_by = $1, updated_at = now() where id = $2 and ward_id = $3",
+        &[&user.id, &meeting_id, &ward.id],
+    )
+    .await?;
     tx.commit().await?;
     Ok(with_notice(&back, "presented"))
 }

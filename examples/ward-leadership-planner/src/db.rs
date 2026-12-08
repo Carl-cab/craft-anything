@@ -7,8 +7,11 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 
 /// Migrations, applied in order by the schema owner.
-pub const MIGRATIONS: &[(&str, &str)] =
-    &[("0001_schema", include_str!("../migrations/0001_schema.sql")), ("0002_security", include_str!("../migrations/0002_security.sql"))];
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_schema", include_str!("../migrations/0001_schema.sql")),
+    ("0002_security", include_str!("../migrations/0002_security.sql")),
+    ("0003_review_fixes", include_str!("../migrations/0003_review_fixes.sql")),
+];
 
 pub fn pool(url: &str, max_size: usize) -> Result<Pool, String> {
     let pg: tokio_postgres::Config = url.parse().map_err(|e| format!("bad database URL: {e}"))?;

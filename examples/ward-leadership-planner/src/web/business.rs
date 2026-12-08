@@ -342,6 +342,9 @@ pub async fn create(State(state): State<AppState>, user: CurrentUser, Path(ward_
     let tx = db::begin(&mut c, Some(user.id)).await?;
     let ward = load_ward(&tx, ward_id).await?;
     ward.require(Perm::ManageCallings)?;
+    // Two submissions of the same form (a double tap, a retry) wait for each other here, so the
+    // second finds the first one's item instead of creating another.
+    tx.execute("select pg_advisory_xact_lock(hashtextextended('wlp-idem:' || $1::uuid::text, 0))", &[&f.idem]).await?;
     if let Some(r) = tx.query_opt("select item_id from business_events where ward_id = $1 and idempotency_key = $2", &[&ward.id, &f.idem]).await? {
         let id: Uuid = r.get(0);
         return Ok(with_notice(&ward.path(&format!("/business/{id}")), "item_created"));

@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use ward_leadership_planner::config::Settings;
 use ward_leadership_planner::{AppState, Config, db, router, seed};
@@ -172,7 +171,7 @@ async fn serve(config: Config) -> Result<(), String> {
     // connection that row-level security would not apply to.
     db::check_app_connection(&pool).await?;
     let addr = config.bind_addr.clone();
-    let app = router(AppState { pool, config: Arc::new(config) });
+    let app = router(AppState::new(pool, config));
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     println!("Ward Leadership Planner is running at http://{addr}");
     axum::serve(listener, app)

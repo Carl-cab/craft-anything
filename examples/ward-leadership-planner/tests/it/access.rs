@@ -152,3 +152,42 @@ async fn a_new_ward_starts_separate_with_its_creator_as_administrator() {
     let templates = s.get(&format!("{ward_path}/templates")).await.text();
     assert!(templates.contains("Presentation for sustaining") && templates.contains("Local planning aid"));
 }
+
+#[tokio::test]
+async fn an_administrator_cannot_get_a_role_by_inviting_themselves() {
+    let t = app().await;
+    let m = t.maple;
+    let admin = t.login("admin@maple.example").await;
+    let grace = t.user("admin@maple.example").await;
+    let bishop_role = t.uuid("select id from ward_roles where name = 'Bishop' and ward_id = (select id from wards where name = $1)", "Maple Grove Ward").await;
+
+    // The form refuses an invitation to their own address.
+    let own = admin.post(&format!("/w/{m}/access/invite"), &[("email", "Admin@Maple.example"), ("role", &bishop_role.to_string())]).await;
+    assert_eq!(own.status, StatusCode::BAD_REQUEST);
+
+    // And an invitation they created for their own address cannot be accepted by them.
+    let (token, hash) = ward_leadership_planner::auth::new_token();
+    t.owner
+        .execute(
+            "insert into invitations (ward_id, ward_role_id, email, token_hash, created_by, expires_at)
+             values ($1, $2, 'admin@maple.example', $3, $4, now() + interval '1 day')",
+            &[&m, &bishop_role, &hash, &grace],
+        )
+        .await
+        .expect("invitation");
+    let accept = admin.post(&format!("/invite/{token}"), &[]).await;
+    assert_eq!(accept.status, StatusCode::BAD_REQUEST);
+    assert!(accept.text().contains("You created this invitation"));
+    assert_eq!(admin.get(&format!("/w/{m}/business")).await.status, StatusCode::FORBIDDEN, "still no calling details");
+}
+
+#[tokio::test]
+async fn repeated_failed_sign_ins_lock_that_account_only() {
+    let t = app().await;
+    for _ in 0..ward_leadership_planner::web::limit::MAX_FAILURES {
+        assert_eq!(t.try_login("clerk@maple.example", "wrong-password-1").await, StatusCode::UNAUTHORIZED);
+    }
+    // Locked now, even with the right password.
+    assert_eq!(t.try_login("clerk@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(t.try_login("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::SEE_OTHER);
+}

@@ -1,6 +1,7 @@
 //! HTTP routes and shared request plumbing.
 
 pub mod layout;
+pub mod limit;
 
 mod access;
 mod announcements;
@@ -32,6 +33,13 @@ use crate::perms::{Perm, RoleKind};
 pub struct AppState {
     pub pool: Pool,
     pub config: Arc<Config>,
+    pub logins: Arc<limit::LoginLimiter>,
+}
+
+impl AppState {
+    pub fn new(pool: Pool, config: Config) -> Self {
+        Self { pool, config: Arc::new(config), logins: Arc::default() }
+    }
 }
 
 pub fn router(state: AppState) -> Router {

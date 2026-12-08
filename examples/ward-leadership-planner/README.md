@@ -16,7 +16,7 @@ person and ward in the demo data is fictional.
 ## What you need
 
 - Rust 1.97 or later (`rustup` installs it)
-- PostgreSQL 14 or later, **either** installed locally (the server binaries, for example the
+- PostgreSQL 15 or later, **either** installed locally (the server binaries, for example the
   `postgresql` package on Linux or `brew install postgresql@16` on macOS) **or** Docker
 
 No paid account, cloud service or production credential is needed. Everything runs on

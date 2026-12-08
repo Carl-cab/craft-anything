@@ -2,7 +2,6 @@
 //! talks to the app through its HTTP router as a signed-in leader would.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -105,7 +104,7 @@ pub async fn app() -> TestApp {
     let next_sunday = ward_leadership_planner::domain::program::sunday_on_or_after(today);
     let last_sunday = next_sunday.checked_sub_days(Days::new(7)).expect("date");
     TestApp {
-        router: router(AppState { pool, config: Arc::new(config) }),
+        router: router(AppState::new(pool, config)),
         owner,
         owner_url: with_db(&owner_url, &name),
         app_url: app_db_url,
@@ -189,6 +188,21 @@ impl TestApp {
         let home = s.get("/").await;
         s.csrf = home.field("csrf").expect("csrf token on home page");
         s
+    }
+
+    /// One sign-in attempt; returns the response status.
+    pub async fn try_login(&self, email: &str, password: &str) -> StatusCode {
+        self.router
+            .clone()
+            .oneshot(
+                Request::post("/login")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(form(&[("email", email), ("password", password), ("next", "/")])))
+                    .expect("request"),
+            )
+            .await
+            .expect("login")
+            .status()
     }
 
     pub async fn signup(&self, email: &str, name: &str) -> Session {

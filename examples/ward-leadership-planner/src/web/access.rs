@@ -240,6 +240,9 @@ pub async fn invite(State(state): State<AppState>, user: CurrentUser, Path(ward_
     if !email.contains('@') {
         return Err(AppError::BadRequest("Enter a valid email address.".into()));
     }
+    if email.eq_ignore_ascii_case(&user.email) {
+        return Err(AppError::BadRequest("You can't invite yourself. Another access administrator has to give you a role.".into()));
+    }
     let mut c = db::client(&state.pool).await?;
     let tx = db::begin(&mut c, Some(user.id)).await?;
     let ward = load_ward(&tx, ward_id).await?;
@@ -337,6 +340,14 @@ async fn other_admins(tx: &Transaction<'_>, ward: Uuid, excluding: &[Uuid]) -> A
         .get(0))
 }
 
+/// Takes the ward's administrator-change lock, then checks again that the signed-in person is
+/// still an access administrator: another administrator may have removed them while they waited.
+async fn lock_admin_changes(tx: &Transaction<'_>, ward: Uuid) -> AppResult<()> {
+    tx.execute("select pg_advisory_xact_lock(hashtextextended('wlp-admins:' || $1::uuid::text, 0))", &[&ward]).await?;
+    let still_admin: bool = tx.query_one("select app.has_perm($1, 'manage_access')", &[&ward]).await?.get(0);
+    if still_admin { Ok(()) } else { Err(AppError::Forbidden) }
+}
+
 const LAST_ADMIN: &str = "This is the ward's last access administrator. Give the role to someone else first, so the ward is not left without one.";
 
 pub async fn end_holding(
@@ -350,6 +361,9 @@ pub async fn end_holding(
     let tx = db::begin(&mut c, Some(user.id)).await?;
     let ward = load_ward(&tx, ward_id).await?;
     ward.require(Perm::ManageAccess)?;
+    // One administrator change at a time per ward, so two removals racing cannot both see the
+    // other administrator as still active and leave the ward with none.
+    lock_admin_changes(&tx, ward.id).await?;
     let kind: String = tx
         .query_opt(
             "select r.kind::text from role_holders h join ward_roles r on r.id = h.ward_role_id
@@ -378,6 +392,9 @@ pub async fn remove_member(
     let tx = db::begin(&mut c, Some(user.id)).await?;
     let ward = load_ward(&tx, ward_id).await?;
     ward.require(Perm::ManageAccess)?;
+    // One administrator change at a time per ward, so two removals racing cannot both see the
+    // other administrator as still active and leave the ward with none.
+    lock_admin_changes(&tx, ward.id).await?;
     let theirs: Vec<Uuid> = tx
         .query("select id from role_holders where ward_id = $1 and user_id = $2 and ended_at is null for update", &[&ward.id, &member])
         .await?
@@ -499,6 +516,9 @@ pub async fn redeem(State(state): State<AppState>, user: CurrentUser, Path(token
         ("ok", Some(ward)) => Ok(with_notice(&format!("/w/{ward}"), "joined")),
         ("wrong_recipient", _) => {
             Err(AppError::BadRequest("This invitation was sent to a different email address than the one you are signed in with.".into()))
+        }
+        ("own_invitation", _) => {
+            Err(AppError::BadRequest("You created this invitation, so you can't accept it. Another access administrator has to give you a role.".into()))
         }
         ("used", _) => Err(AppError::BadRequest("This invitation has already been used.".into())),
         ("expired", _) => Err(AppError::BadRequest("This invitation has expired.".into())),

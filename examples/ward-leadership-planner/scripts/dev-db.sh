@@ -23,10 +23,15 @@ find_bin() {
     if [ -x "$d/initdb" ]; then echo "$d"; return; fi
   done
   if command -v initdb >/dev/null 2>&1; then dirname "$(command -v initdb)"; return; fi
-  echo "PostgreSQL 14 or later was not found. Install it, set PG_BIN, or use docker compose up -d." >&2
+  echo "PostgreSQL 15 or later was not found. Install it, set PG_BIN, or use docker compose up -d." >&2
   exit 1
 }
 BIN="$(find_bin)"
+MAJOR="$("$BIN/postgres" --version | grep -oE '[0-9]+' | head -1)"
+if [ "${MAJOR:-0}" -lt 15 ]; then
+  echo "PostgreSQL $MAJOR is too old: the schema needs 15 or later. Install a newer version, set PG_BIN, or use docker compose up -d." >&2
+  exit 1
+fi
 
 init() {
   [ -f "$DATA/PG_VERSION" ] && return

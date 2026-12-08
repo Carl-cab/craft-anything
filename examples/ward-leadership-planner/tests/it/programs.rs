@@ -150,3 +150,35 @@ async fn opening_and_paging_through_the_conducting_view_changes_nothing() {
     let presented: i64 = t.count("select count(*) from program_items where meeting_id = $1 and presented_at is not null", meeting).await;
     assert_eq!(presented, 0);
 }
+
+#[tokio::test]
+async fn confirming_a_presentation_makes_an_editor_opened_earlier_reload() {
+    let t = app().await;
+    let m = t.maple;
+    let meeting = t.meeting(m, t.next_sunday).await;
+    let ana = t.item("Ana Whitaker").await;
+    let item: uuid::Uuid = t
+        .owner
+        .query_one("select id from program_items where business_item_id = $1 and meeting_id = $2", &[&ana, &meeting])
+        .await
+        .expect("program item")
+        .get(0);
+    let program = format!("/w/{m}/programs/{meeting}");
+    let priya = t.login("secretary@maple.example").await;
+    let editor = priya.get(&program).await;
+
+    let elena = t.login("counselor1@maple.example").await;
+    let confirmed =
+        elena.post(&format!("{program}/items/{item}/present"), &[("idem", &uuid::Uuid::new_v4().to_string()), ("n", "6"), ("confirm", "yes")]).await;
+    assert_eq!(confirmed.notice().as_deref(), Some("presented"));
+
+    // The editor opened before the confirmation is refused, and the item stays on the program.
+    let stale = priya.post_program(&program, &editor, &[], &format!("remove:{item}")).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(t.count("select count(*) from program_items where id = $1", item).await, 1);
+    // A current editor cannot remove it either: it was presented.
+    let fresh = priya.get(&program).await;
+    let refused = priya.post_program(&program, &fresh, &[], &format!("remove:{item}")).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.count("select count(*) from program_items where id = $1", item).await, 1);
+}

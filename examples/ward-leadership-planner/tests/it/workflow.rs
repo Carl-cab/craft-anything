@@ -185,3 +185,61 @@ async fn a_step_the_ward_turns_off_is_skipped() {
     assert_eq!(act(&bishop, &t, hazel, "advance").await.as_deref(), Some("advanced"));
     assert_eq!(t.state(hazel).await.0, "Presentation for sustaining", "interview was skipped");
 }
+
+/// The template editor's fields as a browser would send them, with each step's current role and
+/// no new step (callers add one).
+async fn template_form(t: &crate::harness::TestApp, page: &crate::harness::Page, template: Uuid) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = crate::harness::input_values(&page.body).into_iter().filter(|(k, _)| k != "csrf" && k != "new_label").collect();
+    let roles = t.owner.query("select id, responsible_role_id from template_steps where template_id = $1", &[&template]).await.expect("roles");
+    for r in &roles {
+        fields.push((format!("role:{}", r.get::<_, Uuid>(0)), r.get::<_, Uuid>(1).to_string()));
+    }
+    fields
+}
+
+#[tokio::test]
+async fn a_workflow_form_opened_before_another_leaders_change_is_refused() {
+    let t = app().await;
+    let m = t.maple;
+    let template =
+        t.uuid("select id from workflow_templates where kind = 'calling' and ward_id = (select id from wards where name = $1)", "Maple Grove Ward").await;
+    let path = format!("/w/{m}/templates/{template}");
+    let bishop = t.login("bishop@maple.example").await;
+    let elena = t.login("counselor1@maple.example").await;
+    let old = bishop.get(&path).await;
+
+    // Elena adds a step before Recording, the choice the form preselects.
+    let mut added = template_form(&t, &elena.get(&path).await, template).await;
+    let recording = t.uuid("select id from template_steps where step_type = 'recording' and template_id = $1::text::uuid", &template.to_string()).await;
+    added.push(("new_before".into(), recording.to_string()));
+    added.push(("new_label".into(), "Ward council review".into()));
+    added.push(("new_role".into(), t.uuid("select id from ward_roles where name = 'Bishop' and ward_id = $1::text::uuid", &m.to_string()).await.to_string()));
+    let borrowed: Vec<(&str, &str)> = added.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(elena.post(&path, &borrowed).await.notice().as_deref(), Some("template_saved"));
+
+    // The bishop's older form never showed that step; saving it must not turn it off.
+    let stale = template_form(&t, &old, template).await;
+    let borrowed: Vec<(&str, &str)> = stale.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let refused = bishop.post(&path, &borrowed).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let enabled = t.count("select count(*) from template_steps where template_id = $1 and label = 'Ward council review' and enabled", template).await;
+    assert_eq!(enabled, 1);
+}
+
+#[tokio::test]
+async fn a_step_cannot_be_placed_after_recording() {
+    let t = app().await;
+    let m = t.maple;
+    let template =
+        t.uuid("select id from workflow_templates where kind = 'calling' and ward_id = (select id from wards where name = $1)", "Maple Grove Ward").await;
+    let path = format!("/w/{m}/templates/{template}");
+    let bishop = t.login("bishop@maple.example").await;
+    let mut fields = template_form(&t, &bishop.get(&path).await, template).await;
+    fields.push(("new_label".into(), "After the end".into()));
+    fields.push(("new_role".into(), t.uuid("select id from ward_roles where name = 'Bishop' and ward_id = $1::text::uuid", &m.to_string()).await.to_string()));
+    fields.push(("new_before".into(), "end".into()));
+    let borrowed: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let refused = bishop.post(&path, &borrowed).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.count("select count(*) from template_steps where template_id = $1 and label = 'After the end'", template).await, 0);
+}

@@ -8,7 +8,7 @@ use maud::html;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::business::load_steps;
+use super::business::{StepInfo, load_steps};
 use super::layout::{Chrome, Section, csrf, page};
 use super::{AppState, Fields, load_ward, required, with_notice};
 use crate::auth::CurrentUser;
@@ -16,6 +16,18 @@ use crate::db;
 use crate::domain::workflow::{StepType, kind_label};
 use crate::error::{AppError, AppResult};
 use crate::perms::Perm;
+
+/// A fingerprint of the steps as the editor showed them. A save from an editor opened before
+/// someone else's change no longer matches, and is refused rather than treating steps it never
+/// showed as turned off.
+fn revision(steps: &[StepInfo]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for s in steps {
+        h.update(format!("{}|{}|{}|{}|{};", s.step.id, s.step.position, s.label, s.role_id, s.step.enabled));
+    }
+    hex::encode(h.finalize())
+}
 
 const AID_NOTE: &str =
     "Local planning aid. These steps help your ward coordinate; they are not official instructions. Follow the Church's handbook and your presiding leaders.";
@@ -106,6 +118,7 @@ pub async fn edit(State(state): State<AppState>, user: CurrentUser, Path((ward_i
         p class="notice info" { (AID_NOTE) }
         form method="post" action=(ward.path(&format!("/templates/{id}"))) {
             (csrf(&user))
+            input type="hidden" name="rev" value=(revision(&steps));
             ol class="program" {
                 @for s in &steps {
                     li class="pitem" {
@@ -134,7 +147,7 @@ pub async fn edit(State(state): State<AppState>, user: CurrentUser, Path((ward_i
                 label for="new_before" { "Place it before" }
                 select id="new_before" name="new_before" {
                     @for s in &steps { option value=(s.step.id) selected[s.step.step_type == StepType::Recording] { (s.label) } }
-                    option value="end" { "the end" }
+                    @if !steps.iter().any(|s| s.step.step_type == StepType::Recording) { option value="end" { "the end" } }
                 }
             }
             p class="hint" { "Items already in progress keep their current step. Turned-off steps are skipped when an item moves forward." }
@@ -158,6 +171,11 @@ pub async fn save(
     ward.require(Perm::ConfigureTemplates)?;
     tx.query_opt("select 1 from workflow_templates where id = $1 and ward_id = $2 for update", &[&id, &ward.id]).await?.ok_or(AppError::NotFound)?;
     let steps = load_steps(&tx, ward.id, id).await?;
+    if f.get("rev") != Some(revision(&steps).as_str()) {
+        return Err(AppError::BadRequest(
+            "Not saved: someone else changed this workflow after you opened it. Reload the page to see their changes, then make yours again.".into(),
+        ));
+    }
     let roles = eligible_roles(&tx, ward.id).await?;
     let role_ok = |r: Option<Uuid>| {
         r.filter(|r| roles.iter().any(|(id, _)| id == r)).ok_or_else(|| AppError::BadRequest("Choose a responsible role from the list.".into()))
@@ -188,6 +206,11 @@ pub async fn save(
             .await?
             .get(0);
         let at = f.uuid("new_before").and_then(|b| order.iter().position(|x| *x == b)).unwrap_or(order.len());
+        // Recording completes an item, so a step after it would never be reached.
+        let recording = steps.iter().position(|s| s.step.step_type == StepType::Recording);
+        if recording.is_some_and(|r| at > r) {
+            return Err(AppError::BadRequest("Recording is the last step. Place the new step before it.".into()));
+        }
         order.insert(at, new_id);
         enabled_count += 1;
     }
