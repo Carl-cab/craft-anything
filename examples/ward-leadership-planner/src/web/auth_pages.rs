@@ -8,6 +8,7 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use super::layout::{Chrome, page};
+use super::limit::Refused;
 use super::{AppState, safe_next, see_other, urlencode, with_notice};
 use crate::auth::{self, CurrentUser, MIN_PASSWORD_LEN, MaybeUser};
 use crate::db;
@@ -83,9 +84,11 @@ pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> A
     // Takes an attempt before any database or password work.
     let attempt = match state.logins.begin_attempt(&f.email).await {
         Ok(a) => a,
-        Err(wait) => {
-            let minutes = wait.as_secs().div_ceil(60).max(1);
-            let msg = format!("Too many failed sign-ins for this account. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" });
+        Err(refused) => {
+            let (wait, msg) = match refused {
+                Refused::Account(wait) => (wait, format!("Too many failed sign-ins for this account. Try again in {}.", minutes(wait))),
+                Refused::Busy(wait) => (wait, format!("Too many sign-in attempts on this site right now. Try again in {}.", minutes(wait))),
+            };
             let body = login_markup(state.config.demo_mode, &next, &f.email, Some(&msg));
             let retry = wait.as_secs().max(1).to_string();
             return Ok((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, retry)], page(&Chrome::bare(), "Sign in", body)).into_response());
@@ -114,6 +117,11 @@ pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> A
     state.logins.record_success(&f.email, attempt).await;
     let cookie = auth::start_session(&state, user_id).await?;
     Ok(([(header::SET_COOKIE, cookie)], see_other(&next)).into_response())
+}
+
+fn minutes(wait: std::time::Duration) -> String {
+    let m = wait.as_secs().div_ceil(60).max(1);
+    if m == 1 { "1 minute".into() } else { format!("{m} minutes") }
 }
 
 /// A real Argon2 hash of a throwaway password, used only to equalise timing.

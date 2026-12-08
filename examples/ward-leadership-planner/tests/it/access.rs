@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 
-use crate::harness::app;
+use crate::harness::{app, app_with};
 
 fn invite_token(body: &str) -> String {
     let marker = "/invite/";
@@ -190,4 +190,15 @@ async fn repeated_failed_sign_ins_lock_that_account_only() {
     // Locked now, even with the right password.
     assert_eq!(t.try_login("clerk@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(t.try_login("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn sign_ins_across_many_accounts_hit_the_server_budget() {
+    let t = app_with(|c| c.login_budget_per_minute = 5).await;
+    for n in 0..5 {
+        assert_eq!(t.try_login(&format!("nobody{n}@spray.example"), "guess-1").await, StatusCode::UNAUTHORIZED);
+    }
+    // A real account with the right password is refused too until the minute passes: the budget
+    // counts every attempt, whichever account it names.
+    assert_eq!(t.try_login("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
 }

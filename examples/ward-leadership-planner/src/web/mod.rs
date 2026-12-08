@@ -38,7 +38,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(pool: Pool, config: Config) -> Self {
-        Self { pool, config: Arc::new(config), logins: Arc::default() }
+        let logins = Arc::new(limit::LoginLimiter::new(config.login_budget_per_minute));
+        Self { pool, config: Arc::new(config), logins }
     }
 }
 

@@ -126,6 +126,7 @@ environment wins). `dev.env.example` has working local values.
 | `PUBLIC_BASE_URL` | `serve` | Start of the invitation links the app shows. Falls back to `RENDER_EXTERNAL_URL` |
 | `COOKIE_SECURE` | `serve` | `true` whenever the app is served over HTTPS |
 | `WLP_DEMO_MODE` | `serve`, `start` | `true` for a public demo: lists the demo accounts on the sign-in page, warns on sign-up, and `start` reloads the demo data every day at 09:00 UTC |
+| `WLP_LOGIN_BUDGET_PER_MINUTE` | `serve`, `start` | Sign-in attempts the whole server accepts per minute, across all accounts (default 60). Beyond it, sign-ins get "try again" (HTTP 429) until the minute passes |
 | `WLP_TEST_OWNER_URL` | tests | Owner connection to the server's `postgres` database (tests create their own databases) |
 | `WLP_TEST_APP_URL` | tests | The `wlp_app` connection without a database name |
 
@@ -189,6 +190,10 @@ Things to know:
   visit after a quiet spell can take about a minute. If it slept through 09:00 UTC, it reloads
   the demo when it wakes, once the data is more than a day old. The free database expires after
   30 days; Render's paid plans don't.
+- Sign-ins are limited per account (10 failures in 15 minutes) and for the whole server
+  (`WLP_LOGIN_BUDGET_PER_MINUTE`, default 60), so guessing across many accounts is slowed too.
+  Under heavy guessing, real visitors may briefly be asked to try again. Limits by client address
+  are not used, because Render's proxy stands in front of the app.
 - The demo password is public, so anyone can change the demo wards until the next reset. Don't
   store real member information in a demo deployment.
 - For real use, set `WLP_DEMO_MODE` to `false` before the first deploy (so no demo wards are
@@ -227,8 +232,8 @@ The tests cover:
 - **Programs** (`tests/it/programs.rs`): copying last Sunday, two editors getting a conflict,
   reordering, and the conducting view changing nothing until something is confirmed.
 - **Access** (`tests/it/access.rs`): a released leader's open session losing access while the
-  successor sees the role's work, single-use invitations bound to their recipient, and
-  self-grant and last-administrator protection.
+  successor sees the role's work, single-use invitations bound to their recipient,
+  self-grant and last-administrator protection, and the sign-in limits.
 
 ## How it is built
 

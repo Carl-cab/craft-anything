@@ -64,6 +64,11 @@ pub struct TestApp {
 }
 
 pub async fn app() -> TestApp {
+    app_with(|_| {}).await
+}
+
+/// A test app whose configuration `change` adjusts first.
+pub async fn app_with(change: impl FnOnce(&mut Config)) -> TestApp {
     let (owner_url, app_url) = settings();
     let name = format!("wlp_it_t_{}", Uuid::new_v4().simple());
     {
@@ -89,7 +94,7 @@ pub async fn app() -> TestApp {
     let (owner, owner_conn) = connect(&with_db(&owner_url, &name)).await;
     let app_db_url = with_db(&app_url, &name);
     let pool = db::pool(&app_db_url, 8).expect("pool");
-    let config = Config {
+    let mut config = Config {
         database_url: app_db_url.clone(),
         owner_database_url: None,
         bind_addr: "127.0.0.1:0".into(),
@@ -97,7 +102,9 @@ pub async fn app() -> TestApp {
         cookie_secure: false,
         app_password: None,
         demo_mode: false,
+        login_budget_per_minute: 1_000,
     };
+    change(&mut config);
     let maple = owner_ref_query_uuid(&owner, "select id from wards where name = $1", seed::MAPLE).await;
     let riverbend = owner_ref_query_uuid(&owner, "select id from wards where name = $1", seed::RIVERBEND).await;
     let today: NaiveDate = owner.query_one("select (now() at time zone 'America/Denver')::date", &[]).await.expect("today").get(0);

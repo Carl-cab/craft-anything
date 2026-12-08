@@ -20,6 +20,8 @@ pub struct Config {
     /// A public demo: the sign-in page lists the demo accounts, sign-up warns that data is
     /// erased, and `start` reloads the demo data every night.
     pub demo_mode: bool,
+    /// Sign-in attempts the whole server accepts per minute, across all accounts.
+    pub login_budget_per_minute: usize,
 }
 
 /// Process environment first, then values read from a `.env` file.
@@ -74,6 +76,10 @@ impl Config {
             .unwrap_or_else(|| "http://localhost:3000".into())
             .trim_end_matches('/')
             .to_string();
+        let login_budget_per_minute = match s.get("WLP_LOGIN_BUDGET_PER_MINUTE") {
+            None => crate::web::limit::DEFAULT_BUDGET,
+            Some(v) => v.trim().parse::<usize>().ok().filter(|n| *n > 0).ok_or("WLP_LOGIN_BUDGET_PER_MINUTE must be a whole number above 0.")?,
+        };
         Ok(Self {
             database_url,
             owner_database_url,
@@ -82,6 +88,7 @@ impl Config {
             cookie_secure: flag(s, "COOKIE_SECURE"),
             app_password,
             demo_mode: flag(s, "WLP_DEMO_MODE"),
+            login_budget_per_minute,
         })
     }
 }

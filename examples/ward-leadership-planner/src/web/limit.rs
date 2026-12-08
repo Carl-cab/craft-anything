@@ -1,10 +1,15 @@
-//! Limits failed sign-ins per account, so passwords can't be guessed quickly.
+//! Limits sign-in attempts, so passwords can't be guessed quickly.
 //!
-//! Kept in memory: a restart clears it, which is acceptable for a single server. Counting per
-//! account rather than per address also works behind a hosting proxy, where the client address
-//! is not reliable.
+//! Two limits, both checked before any database or password work:
+//!
+//! - per account: failed attempts within [`WINDOW`];
+//! - for the whole server: every attempt within [`BUDGET_WINDOW`], whatever the account and
+//!   whether it succeeds. This bounds guessing spread across many accounts, and the password
+//!   hashing it costs, without trusting a client address, which a hosting proxy hides.
+//!
+//! Kept in memory: a restart clears it, which is acceptable for a single server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
@@ -12,6 +17,10 @@ use tokio::sync::Mutex;
 /// Failed attempts allowed per account within [`WINDOW`].
 pub const MAX_FAILURES: usize = 10;
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
+/// The server-wide budget counts attempts within this window.
+pub const BUDGET_WINDOW: Duration = Duration::from_secs(60);
+/// Server-wide attempts allowed per [`BUDGET_WINDOW`] unless configured otherwise.
+pub const DEFAULT_BUDGET: usize = 60;
 /// Above this many tracked accounts, expired entries are dropped.
 const PRUNE_ABOVE: usize = 10_000;
 
@@ -27,15 +36,31 @@ struct Entry {
 #[derive(Clone, Copy, Debug)]
 pub struct Attempt(u64);
 
+/// Why an attempt was refused, and how long until one may be tried again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// This account has had too many failed attempts.
+    Account(Duration),
+    /// The server has had too many attempts across all accounts.
+    Busy(Duration),
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
     accounts: HashMap<String, Vec<Entry>>,
+    recent: VecDeque<Instant>,
 }
 
-#[derive(Default)]
 pub struct LoginLimiter {
+    budget: usize,
     state: Mutex<State>,
+}
+
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        Self::new(DEFAULT_BUDGET)
+    }
 }
 
 fn key(email: &str) -> String {
@@ -43,24 +68,40 @@ fn key(email: &str) -> String {
 }
 
 impl LoginLimiter {
-    /// Takes one of the account's attempts for a sign-in that is about to be checked, or says how
-    /// long to wait if none are left. Taking it and checking the limit are one step, so sign-ins
-    /// sent at the same time can't all slip under the limit.
-    pub async fn begin_attempt(&self, email: &str) -> Result<Attempt, Duration> {
+    /// `budget` is the number of attempts the whole server accepts per [`BUDGET_WINDOW`]; at
+    /// least one is always allowed.
+    pub fn new(budget: usize) -> Self {
+        Self { budget: budget.max(1), state: Mutex::default() }
+    }
+
+    /// Takes an attempt for a sign-in that is about to be checked: one of the account's and one
+    /// from the server-wide budget. If either has none left, nothing is taken and the refusal says
+    /// how long to wait. Checking and taking are one step, so sign-ins sent at the same time can't
+    /// all slip under a limit.
+    pub async fn begin_attempt(&self, email: &str) -> Result<Attempt, Refused> {
         let now = Instant::now();
-        let mut s = self.state.lock().await;
+        let mut guard = self.state.lock().await;
+        let s = &mut *guard;
         if s.accounts.len() > PRUNE_ABOVE {
             s.accounts.retain(|_, list| list.iter().any(|e| now.duration_since(e.at) < WINDOW));
         }
-        let id = s.next_id;
         let list = s.accounts.entry(key(email)).or_default();
         list.retain(|e| now.duration_since(e.at) < WINDOW);
         if list.len() >= MAX_FAILURES {
             let oldest = list.iter().map(|e| e.at).min().unwrap_or(now);
-            return Err(WINDOW.saturating_sub(now.duration_since(oldest)));
+            return Err(Refused::Account(WINDOW.saturating_sub(now.duration_since(oldest))));
         }
-        list.push(Entry { id, at: now, pending: true });
+        while s.recent.front().is_some_and(|t| now.duration_since(*t) >= BUDGET_WINDOW) {
+            s.recent.pop_front();
+        }
+        if s.recent.len() >= self.budget {
+            let oldest = s.recent.front().copied().unwrap_or(now);
+            return Err(Refused::Busy(BUDGET_WINDOW.saturating_sub(now.duration_since(oldest))));
+        }
+        let id = s.next_id;
         s.next_id += 1;
+        list.push(Entry { id, at: now, pending: true });
+        s.recent.push_back(now);
         Ok(Attempt(id))
     }
 
@@ -92,14 +133,14 @@ mod tests {
 
     #[tokio::test]
     async fn locks_an_account_after_too_many_failures_without_affecting_others() {
-        let l = LoginLimiter::default();
+        let l = LoginLimiter::new(MAX_FAILURES * 4);
         let mut last = None;
         for _ in 0..MAX_FAILURES {
             let a = l.begin_attempt("a@x.example ").await;
             assert!(a.is_ok());
             last = a.ok();
         }
-        assert!(l.begin_attempt("A@x.example").await.is_err_and(|d| d <= WINDOW));
+        assert!(matches!(l.begin_attempt("A@x.example").await, Err(Refused::Account(d)) if d <= WINDOW));
         assert!(l.begin_attempt("b@x.example").await.is_ok());
         if let Some(a) = last {
             l.record_success("a@x.example", a).await;
@@ -109,7 +150,7 @@ mod tests {
 
     #[tokio::test]
     async fn attempts_in_flight_at_once_are_limited_before_any_result_is_known() {
-        let l = std::sync::Arc::new(LoginLimiter::default());
+        let l = std::sync::Arc::new(LoginLimiter::new(MAX_FAILURES * 4));
         let tasks: Vec<_> = (0..MAX_FAILURES * 3)
             .map(|_| {
                 let l = l.clone();
@@ -127,7 +168,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_success_does_not_make_room_for_attempts_still_being_checked() {
-        let l = LoginLimiter::default();
+        let l = LoginLimiter::new(MAX_FAILURES * 4);
         let mut in_flight = Vec::new();
         for _ in 0..MAX_FAILURES - 1 {
             in_flight.extend(l.begin_attempt("a@x.example").await.ok());
@@ -143,5 +184,32 @@ mod tests {
         // The success freed only its own slot, so one more attempt fits and then the limit holds.
         assert!(l.begin_attempt("a@x.example").await.is_ok());
         assert!(l.begin_attempt("a@x.example").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_server_budget_spans_accounts_and_a_success_does_not_refund_it() {
+        let l = LoginLimiter::new(3);
+        for n in 0..3 {
+            let a = l.begin_attempt(&format!("user{n}@x.example")).await;
+            assert!(a.is_ok());
+            if let Ok(a) = a {
+                l.record_success(&format!("user{n}@x.example"), a).await;
+            }
+        }
+        // A fresh account, never tried before, is still refused: the budget is server-wide.
+        assert!(matches!(l.begin_attempt("fresh@x.example").await, Err(Refused::Busy(d)) if d <= BUDGET_WINDOW));
+    }
+
+    #[tokio::test]
+    async fn a_refused_attempt_takes_nothing_from_either_limit() {
+        let l = LoginLimiter::new(MAX_FAILURES + 1);
+        for _ in 0..MAX_FAILURES {
+            assert!(l.begin_attempt("a@x.example").await.is_ok());
+        }
+        for _ in 0..5 {
+            assert!(matches!(l.begin_attempt("a@x.example").await, Err(Refused::Account(_))));
+        }
+        // The locked account's refusals didn't use up the server budget.
+        assert!(l.begin_attempt("b@x.example").await.is_ok());
     }
 }
