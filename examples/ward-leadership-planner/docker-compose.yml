@@ -1,0 +1,14 @@
+# Alternative to scripts/dev-db.sh for machines with Docker: a local PostgreSQL on the same
+# port and with the same local-only roles. Nothing here is meant for a shared or public server.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres_dev_only
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - ./scripts/docker-init:/docker-entrypoint-initdb.d:ro
+      - wlp-pg:/var/lib/postgresql/data
+volumes:
+  wlp-pg:
