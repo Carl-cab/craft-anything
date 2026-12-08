@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -78,11 +78,11 @@ pub fn router(state: AppState) -> Router {
         .route("/w/{ward}/access/holders/{id}/end", post(access::end_holding))
         .route("/w/{ward}/access/members/{id}/remove", post(access::remove_member))
         .route("/w/{ward}/access/roles", post(access::add_role))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state)
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
@@ -96,6 +96,10 @@ async fn security_headers(req: Request, next: Next) -> Response {
     // Invitation links carry a secret in the path.
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    // Only when served over HTTPS: pinning HTTPS on a plain-HTTP localhost would break other local servers.
+    if state.config.cookie_secure {
+        h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+    }
     res
 }
 
