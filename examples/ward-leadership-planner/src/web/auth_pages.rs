@@ -81,13 +81,16 @@ pub struct LoginForm {
 pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> AppResult<Response> {
     let next = safe_next(f.next.as_deref());
     // Takes an attempt before any database or password work.
-    if let Err(wait) = state.logins.begin_attempt(&f.email).await {
-        let minutes = wait.as_secs().div_ceil(60).max(1);
-        let msg = format!("Too many failed sign-ins for this account. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" });
-        let body = login_markup(state.config.demo_mode, &next, &f.email, Some(&msg));
-        let retry = wait.as_secs().max(1).to_string();
-        return Ok((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, retry)], page(&Chrome::bare(), "Sign in", body)).into_response());
-    }
+    let attempt = match state.logins.begin_attempt(&f.email).await {
+        Ok(a) => a,
+        Err(wait) => {
+            let minutes = wait.as_secs().div_ceil(60).max(1);
+            let msg = format!("Too many failed sign-ins for this account. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" });
+            let body = login_markup(state.config.demo_mode, &next, &f.email, Some(&msg));
+            let retry = wait.as_secs().max(1).to_string();
+            return Ok((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, retry)], page(&Chrome::bare(), "Sign in", body)).into_response());
+        }
+    };
     let mut c = db::client(&state.pool).await?;
     let tx = db::begin(&mut c, None).await?;
     let row = tx.query_opt("select user_id, password_hash from app.login_lookup($1)", &[&f.email]).await?;
@@ -104,10 +107,11 @@ pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> A
         }
     };
     let Some(user_id) = user else {
+        state.logins.record_failure(&f.email, attempt).await;
         let body = login_markup(state.config.demo_mode, &next, &f.email, Some("That email and password do not match an account."));
         return Ok((StatusCode::UNAUTHORIZED, page(&Chrome::bare(), "Sign in", body)).into_response());
     };
-    state.logins.record_success(&f.email).await;
+    state.logins.record_success(&f.email, attempt).await;
     let cookie = auth::start_session(&state, user_id).await?;
     Ok(([(header::SET_COOKIE, cookie)], see_other(&next)).into_response())
 }
