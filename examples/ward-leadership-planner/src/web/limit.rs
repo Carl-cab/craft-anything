@@ -68,6 +68,11 @@ fn key(email: &str) -> String {
 }
 
 impl LoginLimiter {
+    #[cfg(test)]
+    async fn tracked_accounts(&self) -> usize {
+        self.state.lock().await.accounts.len()
+    }
+
     /// `budget` is the number of attempts the whole server accepts per [`BUDGET_WINDOW`]; at
     /// least one is always allowed.
     pub fn new(budget: usize) -> Self {
@@ -85,11 +90,14 @@ impl LoginLimiter {
         if s.accounts.len() > PRUNE_ABOVE {
             s.accounts.retain(|_, list| list.iter().any(|e| now.duration_since(e.at) < WINDOW));
         }
-        let list = s.accounts.entry(key(email)).or_default();
-        list.retain(|e| now.duration_since(e.at) < WINDOW);
-        if list.len() >= MAX_FAILURES {
-            let oldest = list.iter().map(|e| e.at).min().unwrap_or(now);
-            return Err(Refused::Account(WINDOW.saturating_sub(now.duration_since(oldest))));
+        let k = key(email);
+        // Both limits are checked before anything is stored, so a refused attempt adds no entry.
+        if let Some(list) = s.accounts.get_mut(&k) {
+            list.retain(|e| now.duration_since(e.at) < WINDOW);
+            if list.len() >= MAX_FAILURES {
+                let oldest = list.iter().map(|e| e.at).min().unwrap_or(now);
+                return Err(Refused::Account(WINDOW.saturating_sub(now.duration_since(oldest))));
+            }
         }
         while s.recent.front().is_some_and(|t| now.duration_since(*t) >= BUDGET_WINDOW) {
             s.recent.pop_front();
@@ -100,7 +108,7 @@ impl LoginLimiter {
         }
         let id = s.next_id;
         s.next_id += 1;
-        list.push(Entry { id, at: now, pending: true });
+        s.accounts.entry(k).or_default().push(Entry { id, at: now, pending: true });
         s.recent.push_back(now);
         Ok(Attempt(id))
     }
@@ -211,5 +219,17 @@ mod tests {
         }
         // The locked account's refusals didn't use up the server budget.
         assert!(l.begin_attempt("b@x.example").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn sign_ins_refused_by_the_budget_store_nothing_for_their_accounts() {
+        let l = LoginLimiter::new(2);
+        for n in 0..2 {
+            assert!(l.begin_attempt(&format!("user{n}@x.example")).await.is_ok());
+        }
+        for n in 0..500 {
+            assert!(l.begin_attempt(&format!("spray{n}@x.example")).await.is_err());
+        }
+        assert_eq!(l.tracked_accounts().await, 2, "refused sign-ins must not add accounts");
     }
 }

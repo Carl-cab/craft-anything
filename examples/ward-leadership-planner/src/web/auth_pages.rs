@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::layout::{Chrome, page};
 use super::limit::Refused;
 use super::{AppState, safe_next, see_other, urlencode, with_notice};
-use crate::auth::{self, CurrentUser, MIN_PASSWORD_LEN, MaybeUser};
+use crate::auth::{self, CurrentUser, MAX_EMAIL_LEN, MIN_PASSWORD_LEN, MaybeUser};
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::seed::DEMO_PASSWORD;
@@ -81,6 +81,12 @@ pub struct LoginForm {
 
 pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> AppResult<Response> {
     let next = safe_next(f.next.as_deref());
+    // No account has an address this long (sign-up refuses one), so answer at once, without
+    // touching the limits, the database or password hashing.
+    if f.email.len() > MAX_EMAIL_LEN {
+        let body = login_markup(state.config.demo_mode, &next, "", Some("That email and password do not match an account."));
+        return Ok((StatusCode::UNAUTHORIZED, page(&Chrome::bare(), "Sign in", body)).into_response());
+    }
     // Takes an attempt before any database or password work.
     let attempt = match state.logins.begin_attempt(&f.email).await {
         Ok(a) => a,
@@ -183,7 +189,7 @@ pub async fn signup(State(state): State<AppState>, Form(f): Form<SignupForm>) ->
     if name.is_empty() || name.chars().count() > 120 {
         return fail("Enter your name (up to 120 characters).");
     }
-    if !email.contains('@') || email.len() > 254 {
+    if !email.contains('@') || email.len() > MAX_EMAIL_LEN {
         return fail("Enter a valid email address.");
     }
     if f.password.chars().count() < MIN_PASSWORD_LEN {

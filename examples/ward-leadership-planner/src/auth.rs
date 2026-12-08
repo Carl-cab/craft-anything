@@ -16,6 +16,9 @@ use crate::web::AppState;
 
 pub const COOKIE: &str = "wlp_session";
 pub const SESSION_DAYS: i64 = 14;
+/// Longest email address accepted, at sign-up and sign-in (the limit for an address in SMTP).
+pub const MAX_EMAIL_LEN: usize = 254;
+
 pub const MIN_PASSWORD_LEN: usize = 10;
 
 pub fn hash_password(password: &str) -> AppResult<String> {

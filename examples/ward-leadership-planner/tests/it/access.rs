@@ -205,3 +205,14 @@ async fn sign_ins_across_many_accounts_hit_the_server_budget() {
     let retry: u64 = refused.headers().get(axum::http::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
     assert!((1..=60).contains(&retry), "Retry-After should name a wait within the minute, got {retry}");
 }
+
+#[tokio::test]
+async fn an_overlong_sign_in_email_is_refused_without_using_the_budget() {
+    let t = app_with(|c| c.login_budget_per_minute = 1).await;
+    let long = format!("{}@spray.example", "x".repeat(300));
+    for _ in 0..3 {
+        assert_eq!(t.try_login(&long, "guess-1").await, StatusCode::UNAUTHORIZED);
+    }
+    // The single attempt in the budget is still there for a real sign-in.
+    assert_eq!(t.try_login("bishop@maple.example", ward_leadership_planner::seed::DEMO_PASSWORD).await, StatusCode::SEE_OTHER);
+}
