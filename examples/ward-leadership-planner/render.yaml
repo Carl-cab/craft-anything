@@ -1,0 +1,33 @@
+# Render Blueprint for a public demo of Ward Leadership Planner.
+# On render.com: New > Blueprint, pick this repository and branch, and set the Blueprint path to
+# examples/ward-leadership-planner/render.yaml. See README, "Deploy".
+services:
+  - type: web
+    name: ward-leadership-planner
+    runtime: docker
+    rootDir: examples/ward-leadership-planner
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      # The schema owner. `start` migrates with it and creates the restricted wlp_app role.
+      - key: DATABASE_OWNER_URL
+        fromDatabase:
+          name: ward-planner-db
+          property: connectionString
+      # Password for wlp_app, the role the web server uses. Render generates it; it never
+      # appears in the repository.
+      - key: WLP_APP_PASSWORD
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      # Shows the demo accounts on the sign-in page and reloads the demo data every day.
+      - key: WLP_DEMO_MODE
+        value: "true"
+
+databases:
+  - name: ward-planner-db
+    plan: free
+    databaseName: ward_planner
+    ipAllowList: []

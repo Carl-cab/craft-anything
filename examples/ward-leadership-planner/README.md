@@ -119,11 +119,13 @@ environment wins). `dev.env.example` has working local values.
 
 | Variable | Needed by | Meaning |
 |---|---|---|
-| `DATABASE_URL` | `serve` | Connection for the web server, as the non-owner `wlp_app` role |
-| `DATABASE_OWNER_URL` | `migrate`, `seed`, `setup`, `reset` | Connection as the schema owner `wlp_owner` |
-| `BIND_ADDR` | `serve` | Address to listen on (default `127.0.0.1:3000`) |
-| `PUBLIC_BASE_URL` | `serve` | Start of the invitation links the app shows |
+| `DATABASE_URL` | `serve` | Connection for the web server, as the non-owner `wlp_app` role. If unset, it is built from `DATABASE_OWNER_URL` and `WLP_APP_PASSWORD` |
+| `DATABASE_OWNER_URL` | `migrate`, `seed`, `setup`, `reset`, `start` | Connection as the schema owner (`wlp_owner` locally) |
+| `WLP_APP_PASSWORD` | `start` | Password for `wlp_app`. When set, `start` creates the role or changes its password |
+| `BIND_ADDR` | `serve` | Address to listen on. Default: `0.0.0.0:$PORT` if `PORT` is set, else `127.0.0.1:3000` |
+| `PUBLIC_BASE_URL` | `serve` | Start of the invitation links the app shows. Falls back to `RENDER_EXTERNAL_URL` |
 | `COOKIE_SECURE` | `serve` | `true` whenever the app is served over HTTPS |
+| `WLP_DEMO_MODE` | `serve`, `start` | `true` for a public demo: lists the demo accounts on the sign-in page, warns on sign-up, and `start` reloads the demo data every day at 09:00 UTC |
 | `WLP_TEST_OWNER_URL` | tests | Owner connection to the server's `postgres` database (tests create their own databases) |
 | `WLP_TEST_APP_URL` | tests | The `wlp_app` connection without a database name |
 
@@ -139,7 +141,8 @@ cargo run -- help
 
 | Command | What it does |
 |---|---|
-| `serve` | Runs the web app (the default) |
+| `serve` | Runs the web app (the default). Refuses to start if `DATABASE_URL` connects as a role that owns tables or bypasses row-level security |
+| `start` | For a hosted server: creates `wlp_app` if `WLP_APP_PASSWORD` is set, migrates, loads the demo into an empty database, then serves |
 | `migrate` | Applies new migrations |
 | `seed` | Loads the demo wards into an empty database |
 | `setup` | `migrate`, then `seed` if there are no accounts |
@@ -158,6 +161,38 @@ scripts/dev-db.sh destroy
 ```
 
 With Docker, use `docker compose down -v` instead.
+
+## Deploy a public demo on Render
+
+The repository includes a [Render](https://render.com) Blueprint (`render.yaml`) and a
+`Dockerfile`. They create a web service and a PostgreSQL database under your Render account,
+load the fictional demo wards, and reload them every day at 09:00 UTC.
+
+1. Sign in to Render and connect your GitHub account, with access to this repository.
+2. Choose **New**, then **Blueprint**. Pick this repository and the branch to deploy.
+3. Set **Blueprint Path** to `examples/ward-leadership-planner/render.yaml`.
+4. Review the service and database, then choose **Apply**. The first build takes several minutes.
+5. Open the service's `onrender.com` address. The sign-in page lists the demo accounts.
+
+What it sets up:
+
+- The web service builds the `Dockerfile` and runs `ward-planner start`. That creates the
+  restricted `wlp_app` role (Render generates its password), applies migrations, and loads the
+  demo when the database is empty. The server refuses to start if its connection could bypass
+  row-level security.
+- The database accepts connections only from inside Render (`ipAllowList: []`).
+- Cookies are marked `Secure`, since Render serves the app over HTTPS.
+
+Things to know:
+
+- On Render's free plan, the web service sleeps after a while without visitors, so the first
+  visit after a quiet spell can take about a minute. If it slept through 09:00 UTC, it reloads
+  the demo when it wakes, once the data is more than a day old. The free database expires after
+  30 days; Render's paid plans don't.
+- The demo password is public, so anyone can change the demo wards until the next reset. Don't
+  store real member information in a demo deployment.
+- For real use, set `WLP_DEMO_MODE` to `false` before the first deploy (so no demo wards are
+  loaded) and use a paid database plan with backups.
 
 ## Verify
 

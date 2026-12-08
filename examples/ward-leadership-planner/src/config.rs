@@ -14,6 +14,12 @@ pub struct Config {
     pub public_base_url: String,
     /// Mark the session cookie `Secure`. Turn on whenever the app is served over HTTPS.
     pub cookie_secure: bool,
+    /// Password for the `wlp_app` role. When set, `start` creates the role (or updates its
+    /// password), so a hosted database needs only the owner's connection string.
+    pub app_password: Option<String>,
+    /// A public demo: the sign-in page lists the demo accounts, sign-up warns that data is
+    /// erased, and `start` reloads the demo data every night.
+    pub demo_mode: bool,
 }
 
 /// Process environment first, then values read from a `.env` file.
@@ -44,22 +50,63 @@ fn parse_dotenv(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// The role the web server connects as. Migrations grant to this name.
+pub const APP_ROLE: &str = "wlp_app";
+
+fn flag(s: &Settings, key: &str) -> bool {
+    matches!(s.get(key).as_deref(), Some("1" | "true" | "yes"))
+}
+
 impl Config {
     pub fn from_settings(s: &Settings) -> Result<Self, String> {
-        let database_url = s.get("DATABASE_URL").ok_or_else(|| "DATABASE_URL is not set. Copy dev.env.example to .env.".to_string())?;
+        let owner_database_url = s.get("DATABASE_OWNER_URL");
+        let app_password = s.get("WLP_APP_PASSWORD").filter(|p| !p.is_empty());
+        let database_url = match (s.get("DATABASE_URL"), &owner_database_url, &app_password) {
+            (Some(url), _, _) => url,
+            (None, Some(owner), Some(pw)) => app_url_from_owner(owner, pw)?,
+            _ => return Err("DATABASE_URL is not set. Copy dev.env.example to .env, or set DATABASE_OWNER_URL and WLP_APP_PASSWORD.".into()),
+        };
+        // Hosts such as Render set PORT and expect the app on every interface.
+        let bind_addr = s.get("BIND_ADDR").or_else(|| s.get("PORT").map(|p| format!("0.0.0.0:{p}"))).unwrap_or_else(|| "127.0.0.1:3000".into());
+        let public_base_url = s
+            .get("PUBLIC_BASE_URL")
+            .or_else(|| s.get("RENDER_EXTERNAL_URL"))
+            .unwrap_or_else(|| "http://localhost:3000".into())
+            .trim_end_matches('/')
+            .to_string();
         Ok(Self {
             database_url,
-            owner_database_url: s.get("DATABASE_OWNER_URL"),
-            bind_addr: s.get("BIND_ADDR").unwrap_or_else(|| "127.0.0.1:3000".into()),
-            public_base_url: s.get("PUBLIC_BASE_URL").unwrap_or_else(|| "http://localhost:3000".into()).trim_end_matches('/').to_string(),
-            cookie_secure: matches!(s.get("COOKIE_SECURE").as_deref(), Some("1" | "true" | "yes")),
+            owner_database_url,
+            bind_addr,
+            public_base_url,
+            cookie_secure: flag(s, "COOKIE_SECURE"),
+            app_password,
+            demo_mode: flag(s, "WLP_DEMO_MODE"),
         })
     }
 }
 
+/// The owner's URL with the app role's name and password in place of the owner's.
+fn app_url_from_owner(owner: &str, password: &str) -> Result<String, String> {
+    let (scheme, rest) = owner.split_once("://").ok_or("DATABASE_OWNER_URL must be a postgres:// URL")?;
+    let (_, host_part) = rest.rsplit_once('@').ok_or("DATABASE_OWNER_URL has no user name")?;
+    Ok(format!("{scheme}://{APP_ROLE}:{}@{host_part}", percent_encode(password)))
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_dotenv;
+    use super::{app_url_from_owner, parse_dotenv};
+
+    #[test]
+    fn app_url_keeps_the_host_and_database_and_swaps_the_credentials() {
+        let url = app_url_from_owner("postgres://owner_x:s3cr%40t@dpg-abc-a:5432/ward_db", "p@ss/word").expect("url");
+        assert_eq!(url, "postgres://wlp_app:p%40ss%2Fword@dpg-abc-a:5432/ward_db");
+        assert!(app_url_from_owner("not a url", "x").is_err());
+    }
 
     #[test]
     fn dotenv_ignores_comments_and_strips_quotes() {

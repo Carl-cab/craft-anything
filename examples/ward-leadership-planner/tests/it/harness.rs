@@ -55,6 +55,7 @@ async fn close(client: Client, handle: tokio::task::JoinHandle<()>) {
 pub struct TestApp {
     pub router: Router,
     pub owner: Client,
+    pub owner_url: String,
     pub app_url: String,
     pub maple: Uuid,
     pub riverbend: Uuid,
@@ -95,6 +96,8 @@ pub async fn app() -> TestApp {
         bind_addr: "127.0.0.1:0".into(),
         public_base_url: "http://planner.test".into(),
         cookie_secure: false,
+        app_password: None,
+        demo_mode: false,
     };
     let maple = owner_ref_query_uuid(&owner, "select id from wards where name = $1", seed::MAPLE).await;
     let riverbend = owner_ref_query_uuid(&owner, "select id from wards where name = $1", seed::RIVERBEND).await;
@@ -104,6 +107,7 @@ pub async fn app() -> TestApp {
     TestApp {
         router: router(AppState { pool, config: Arc::new(config) }),
         owner,
+        owner_url: with_db(&owner_url, &name),
         app_url: app_db_url,
         maple,
         riverbend,

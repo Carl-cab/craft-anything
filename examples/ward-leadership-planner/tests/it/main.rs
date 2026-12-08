@@ -3,6 +3,7 @@
 //! Needs the local database (scripts/dev-db.sh start) and WLP_TEST_* settings (dev.env.example).
 
 mod access;
+mod deploy;
 mod harness;
 mod permissions;
 mod programs;

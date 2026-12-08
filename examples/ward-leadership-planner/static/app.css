@@ -205,3 +205,8 @@ button.huge { font-size: 1.4rem; min-height: 64px; width: 100%; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
 }
+
+/* Demo accounts on the sign-in page of a public demo. */
+.demo-accounts { list-style: none; margin: 0.5rem 0 1rem; padding: 0; }
+.demo-accounts li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1rem; padding: 0.6rem 0; border-bottom: 1px solid #d6dee4; }
+.demo-accounts code { overflow-wrap: anywhere; }

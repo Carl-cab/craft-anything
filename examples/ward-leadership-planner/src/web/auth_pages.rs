@@ -12,6 +12,7 @@ use super::{AppState, safe_next, see_other, urlencode, with_notice};
 use crate::auth::{self, CurrentUser, MIN_PASSWORD_LEN, MaybeUser};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::seed::DEMO_PASSWORD;
 
 #[derive(Deserialize, Default)]
 pub struct AuthQuery {
@@ -20,7 +21,7 @@ pub struct AuthQuery {
     notice: Option<String>,
 }
 
-fn login_markup(next: &str, email: &str, error: Option<&str>) -> Markup {
+fn login_markup(demo: bool, next: &str, email: &str, error: Option<&str>) -> Markup {
     html! {
         section class="card narrow" {
             h1 { "Sign in" }
@@ -35,15 +36,39 @@ fn login_markup(next: &str, email: &str, error: Option<&str>) -> Markup {
             }
             p { "New here? " a href=(format!("/signup?next={}", urlencode(next))) { "Create an account" } }
         }
+        @if demo { (demo_accounts()) }
     }
 }
 
-pub async fn login_form(MaybeUser(user): MaybeUser, Query(q): Query<AuthQuery>) -> Response {
+/// Shown on a public demo, so visitors can try each role.
+fn demo_accounts() -> Markup {
+    const ACCOUNTS: &[(&str, &str)] = &[
+        ("counselor1@maple.example", "First Counselor"),
+        ("counselor2@maple.example", "Second Counselor"),
+        ("clerk@maple.example", "Ward Clerk"),
+        ("secretary@maple.example", "Executive Secretary"),
+        ("admin@maple.example", "Access administrator"),
+        ("bishop@riverbend.example", "Bishop of a second ward"),
+    ];
+    html! {
+        section class="card narrow" aria-labelledby="demo-h" {
+            h2 id="demo-h" { "Try the demo" }
+            p { "This is a public demo with fictional wards. Every demo account's password is " strong { code { (DEMO_PASSWORD) } } "." }
+            ul class="demo-accounts" {
+                @for (email, role) in ACCOUNTS { li { code { (email) } span { (role) } } }
+            }
+            p class="hint" { "Anyone can change the demo, and all of it is erased and reloaded every day at 09:00 UTC." }
+        }
+    }
+}
+
+pub async fn login_form(State(state): State<AppState>, MaybeUser(user): MaybeUser, Query(q): Query<AuthQuery>) -> Response {
     let next = safe_next(q.next.as_deref());
     if user.is_some() {
         return see_other(&next);
     }
-    page(&Chrome::bare().notice(q.notice.as_deref()), "Sign in", login_markup(&next, q.email.as_deref().unwrap_or(""), None)).into_response()
+    page(&Chrome::bare().notice(q.notice.as_deref()), "Sign in", login_markup(state.config.demo_mode, &next, q.email.as_deref().unwrap_or(""), None))
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -69,7 +94,7 @@ pub async fn login(State(state): State<AppState>, Form(f): Form<LoginForm>) -> A
         }
     };
     let Some(user_id) = user else {
-        let body = login_markup(&next, &f.email, Some("That email and password do not match an account."));
+        let body = login_markup(state.config.demo_mode, &next, &f.email, Some("That email and password do not match an account."));
         return Ok((StatusCode::UNAUTHORIZED, page(&Chrome::bare(), "Sign in", body)).into_response());
     };
     let cookie = auth::start_session(&state, user_id).await?;
@@ -82,11 +107,14 @@ fn dummy_hash() -> &'static str {
     HASH.get_or_init(|| auth::hash_password("timing-equaliser").unwrap_or_default())
 }
 
-fn signup_markup(next: &str, email: &str, name: &str, error: Option<&str>) -> Markup {
+fn signup_markup(demo: bool, next: &str, email: &str, name: &str, error: Option<&str>) -> Markup {
     html! {
         section class="card narrow" {
             h1 { "Create an account" }
             p class="hint" { "If a ward invited you, use the email address the invitation was sent to." }
+            @if demo {
+                div class="notice" role="note" { "This is a public demo: every account and ward is erased each day. Don't use a real password or real member names." }
+            }
             @if let Some(e) = error { div class="notice error" role="alert" { (e) } }
             form method="post" action="/signup" {
                 input type="hidden" name="next" value=(next);
@@ -105,12 +133,12 @@ fn signup_markup(next: &str, email: &str, name: &str, error: Option<&str>) -> Ma
     }
 }
 
-pub async fn signup_form(MaybeUser(user): MaybeUser, Query(q): Query<AuthQuery>) -> Response {
+pub async fn signup_form(State(state): State<AppState>, MaybeUser(user): MaybeUser, Query(q): Query<AuthQuery>) -> Response {
     let next = safe_next(q.next.as_deref());
     if user.is_some() {
         return see_other(&next);
     }
-    page(&Chrome::bare(), "Create an account", signup_markup(&next, q.email.as_deref().unwrap_or(""), "", None)).into_response()
+    page(&Chrome::bare(), "Create an account", signup_markup(state.config.demo_mode, &next, q.email.as_deref().unwrap_or(""), "", None)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -124,7 +152,7 @@ pub struct SignupForm {
 pub async fn signup(State(state): State<AppState>, Form(f): Form<SignupForm>) -> AppResult<Response> {
     let next = safe_next(f.next.as_deref());
     let fail = |msg: &str| {
-        let body = signup_markup(&next, &f.email, &f.name, Some(msg));
+        let body = signup_markup(state.config.demo_mode, &next, &f.email, &f.name, Some(msg));
         Ok((StatusCode::BAD_REQUEST, page(&Chrome::bare(), "Create an account", body)).into_response())
     };
     let name = f.name.trim();
